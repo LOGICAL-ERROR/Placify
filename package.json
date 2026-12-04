@@ -8,10 +8,12 @@
     "dev:server": "npm run dev --prefix server",
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
     "install:all": "npm install --prefix client && npm install --prefix server",
-    "build:client": "npm run build --prefix client"
+    "build:client": "npm run build --prefix client",
+    "check:features": "node checks/run-feature-check.mjs"
   },
   "devDependencies": {
-    "concurrently": "^9.2.3"
+    "concurrently": "^9.2.3",
+    "playwright-core": "^1.65.2"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.3",
