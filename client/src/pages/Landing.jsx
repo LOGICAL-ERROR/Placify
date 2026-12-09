@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button'
 import MinimalistAmbientCanvas from '@/components/landing/MinimalistAmbientCanvas'
 
 export default function Landing() {
-  const { user, signInWithGoogle, loginAsDemo, loading } = useAuth()
+  const { user, signInWithGoogle, loginAsDemo, loading, authError, clearAuthError } = useAuth()
   const navigate = useNavigate()
   const scrollProgressRef = useRef(0)
   const [activePillar, setActivePillar] = useState(0) // 0: Hero, 1: Student, 2: Faculty, 3: PhD, 4: Summit
@@ -133,6 +133,22 @@ export default function Landing() {
           </Button>
         </div>
       </header>
+
+      {authError && (
+        <div
+          role="alert"
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-lg rounded-2xl border border-red-500/30 bg-red-500/15 backdrop-blur-xl px-4 py-3 text-xs text-red-700 dark:text-red-300 shadow-lg flex items-center justify-between gap-3"
+        >
+          <span className="font-medium">{authError}</span>
+          <button
+            type="button"
+            onClick={clearAuthError}
+            className="shrink-0 rounded-lg px-2.5 py-1 font-bold bg-red-500/20 hover:bg-red-500/30 transition-colors"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* ── 3. Floating Vertical Pillar Navigation ── */}
       <nav aria-label="Pillar navigation" className="fixed right-6 sm:right-10 top-1/2 -translate-y-1/2 z-40 hidden md:flex flex-col gap-3.5 pointer-events-auto">

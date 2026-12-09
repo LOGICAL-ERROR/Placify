@@ -6,7 +6,11 @@ export function useApplications(uid) {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    if (!uid) { setLoading(false); return }
+    if (!uid) {
+      setApplications([])
+      setLoading(false)
+      return
+    }
     return subscribeApplications(uid, (data) => {
       setApplications(data)
       setLoading(false)

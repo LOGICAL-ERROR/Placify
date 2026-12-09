@@ -44,7 +44,7 @@ import { requestNotificationPermission, runNotificationScheduler } from '@/utils
 function AppContent() {
   const navigate = useNavigate()
   const location = useLocation()
-  const { user, profile, signOut, loading: authLoading } = useAuth()
+  const { user, profile, signOut, loading: authLoading, authError } = useAuth()
   const setOffline = useAppStore((s) => s.setOffline)
   const theme = useAppStore((s) => s.theme)
   const { streakData } = useStreak(user?.uid)
@@ -152,6 +152,25 @@ function AppContent() {
         profile={profile}
         onSignOut={signOut}
       />
+    )
+  }
+
+  // Surface actionable profile loading error instead of exposing unverified routes
+  if (!profile && authError) {
+    return (
+      <div className="min-h-screen bg-base text-text-primary flex items-center justify-center p-4">
+        <div role="alert" className="w-full max-w-md rounded-2xl border border-semantic-red/30 bg-card p-6 text-center space-y-4 shadow-xl">
+          <h2 className="text-lg font-bold text-text-primary">Profile Error</h2>
+          <p className="text-xs text-text-secondary leading-relaxed">{authError}</p>
+          <button
+            type="button"
+            onClick={() => signOut()}
+            className="w-full py-2.5 px-4 rounded-xl bg-accent text-white font-bold text-xs hover:bg-accent/90 transition-colors"
+          >
+            Sign Out & Try Again
+          </button>
+        </div>
+      </div>
     )
   }
 

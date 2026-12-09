@@ -1,7 +1,7 @@
 import {
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
   query, orderBy, onSnapshot, serverTimestamp, Timestamp, writeBatch, where,
-  collectionGroup, arrayUnion,
+  collectionGroup, arrayUnion, runTransaction,
 } from 'firebase/firestore'
 import { db } from '@/config/firebase'
 import { topicSeeds } from '@/utils/topicSeeds'
@@ -12,101 +12,163 @@ import { checkTeacherAuthorization } from '@/services/adminService'
 
 const userPath = (uid, sub) => collection(db, 'users', uid, sub)
 
+const SUPPORTED_ROLES = new Set(['student', 'teacher', 'phd', 'admin'])
+const inFlightProfilePromises = new Map()
+
+export function buildPublicUserRecord(uid, cleanEmail, source = {}) {
+  return {
+    uid,
+    email: cleanEmail,
+    displayName: source.displayName || (cleanEmail ? cleanEmail.split('@')[0] : 'User'),
+    photoURL: source.photoURL || null,
+  }
+}
+
+export function normalizeProfileFields(existing = {}, user = {}, targetRole = 'student', teacherData = null) {
+  const cleanEmail = (user.email || existing.email || '').toLowerCase().trim()
+  const isAdmin = isSuperAdmin(cleanEmail)
+  const updates = {}
+  let needsUpdate = false
+
+  if (isAdmin && existing.role !== 'admin') {
+    updates.role = 'admin'
+    needsUpdate = true
+  } else if (teacherData && existing.role !== 'teacher') {
+    updates.role = 'teacher'
+    updates.department = teacherData.department || existing.department || 'Computer Science & Engineering'
+    updates.verifiedTeacher = true
+    needsUpdate = true
+  } else if (!SUPPORTED_ROLES.has(existing.role)) {
+    updates.role = targetRole
+    needsUpdate = true
+  }
+
+  if (!existing.email && user.email) {
+    updates.email = user.email
+    needsUpdate = true
+  }
+
+  if (!existing.displayName && (user.displayName || cleanEmail)) {
+    updates.displayName = user.displayName || cleanEmail.split('@')[0]
+    needsUpdate = true
+  }
+
+  if (!existing.streakData || typeof existing.streakData !== 'object') {
+    updates.streakData = { currentStreak: 0, longestStreak: 0, lastActiveDate: null, activityLog: [] }
+    needsUpdate = true
+  }
+
+  if (typeof existing.isBlocked !== 'boolean') {
+    updates.isBlocked = Boolean(existing.isBlocked)
+    needsUpdate = true
+  }
+
+  if (!existing.onboardingComplete) {
+    updates.onboardingComplete = true
+    needsUpdate = true
+  }
+
+  return {
+    profile: needsUpdate ? { ...existing, ...updates } : existing,
+    updates,
+    needsUpdate,
+  }
+}
+
 // ─── Profile ───────────────────────────────────────────────
 export async function getOrCreateProfile(user) {
-  const ref = doc(db, 'users', user.uid, 'profile', 'main')
-  const snap = await getDoc(ref)
-  const cleanEmail = (user.email || '').toLowerCase().trim()
-  const isAdmin = isSuperAdmin(cleanEmail)
-
-  // Check teacher whitelist if not an admin
-  let teacherData = null
-  if (!isAdmin && cleanEmail) {
-    try {
-      teacherData = await checkTeacherAuthorization(cleanEmail)
-    } catch (e) {
-      console.warn('Teacher whitelist lookup error:', e)
-    }
+  if (!user || !user.uid) {
+    throw new Error('Invalid user session: missing UID. Please sign in again.')
   }
 
-  // Calculate target role
-  let targetRole = 'student'
-  if (isAdmin) {
-    targetRole = 'admin'
-  } else if (teacherData) {
-    targetRole = 'teacher'
+  if (inFlightProfilePromises.has(user.uid)) {
+    return inFlightProfilePromises.get(user.uid)
   }
 
-  if (snap.exists()) {
-    const existing = snap.data()
-    const updates = {}
-    let needsUpdate = false
+  const task = (async () => {
+    const ref = doc(db, 'users', user.uid, 'profile', 'main')
+    const cleanEmail = (user.email || '').toLowerCase().trim()
+    const isAdmin = isSuperAdmin(cleanEmail)
 
-    // Sync role if admin or whitelisted teacher
-    if (isAdmin && existing.role !== 'admin') {
-      updates.role = 'admin'
-      needsUpdate = true
-    } else if (teacherData && existing.role !== 'teacher') {
-      updates.role = 'teacher'
-      updates.department = teacherData.department || existing.department || 'Computer Science & Engineering'
-      updates.verifiedTeacher = true
-      needsUpdate = true
+    // Check teacher whitelist if not an admin
+    let teacherData = null
+    if (!isAdmin && cleanEmail) {
+      try {
+        teacherData = await checkTeacherAuthorization(cleanEmail)
+      } catch (e) {
+        console.warn('Teacher whitelist lookup error:', e)
+      }
     }
 
-    if (!existing.onboardingComplete) {
-      updates.onboardingComplete = true
-      needsUpdate = true
+    // Calculate target role
+    let targetRole = 'student'
+    if (isAdmin) {
+      targetRole = 'admin'
+    } else if (teacherData) {
+      targetRole = 'teacher'
     }
 
-    if (needsUpdate) {
-      await updateDoc(ref, { ...updates, updatedAt: serverTimestamp() })
-    }
+    const result = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref)
 
-    // Ensure publicUsers directory has active user mapping for instant peer invitations
+      if (snap.exists()) {
+        const existing = snap.data() || {}
+        const { profile: normalized, updates, needsUpdate } = normalizeProfileFields(
+          existing,
+          user,
+          targetRole,
+          teacherData
+        )
+
+        if (needsUpdate) {
+          tx.update(ref, { ...updates, updatedAt: serverTimestamp() })
+        }
+
+        return { profile: normalized, isNew: false }
+      }
+
+      const newProfile = {
+        displayName: user.displayName || (cleanEmail ? cleanEmail.split('@')[0] : ''),
+        email: user.email || '',
+        photoURL: user.photoURL || '',
+        role: targetRole,
+        department: teacherData?.department || 'Computer Science & Engineering',
+        verifiedTeacher: targetRole === 'teacher',
+        isBlocked: false,
+        streakData: { currentStreak: 0, longestStreak: 0, lastActiveDate: null, activityLog: [] },
+        onboardingComplete: true,
+        createdAt: serverTimestamp(),
+      }
+      tx.set(ref, newProfile)
+      return { profile: newProfile, isNew: true }
+    })
+
+    // Mirror only safe public directory fields to publicUsers
     if (cleanEmail) {
-      setDoc(doc(db, 'publicUsers', cleanEmail), {
-        uid: user.uid,
-        email: cleanEmail,
-        displayName: existing.displayName || user.displayName || cleanEmail.split('@')[0],
-        photoURL: existing.photoURL || user.photoURL || null,
+      const publicPayload = {
+        ...buildPublicUserRecord(user.uid, cleanEmail, result.profile),
         updatedAt: serverTimestamp(),
-      }, { merge: true }).catch(() => {})
+      }
+      if (result.isNew) {
+        try {
+          await setDoc(doc(db, 'publicUsers', cleanEmail), publicPayload, { merge: true })
+        } catch (err) {
+          console.warn('Failed to mirror to publicUsers:', err)
+        }
+      } else {
+        setDoc(doc(db, 'publicUsers', cleanEmail), publicPayload, { merge: true }).catch(() => {})
+      }
     }
 
-    return needsUpdate ? { ...existing, ...updates } : existing
-  }
+    return result.profile
+  })()
 
-  // Brand new profile
-  const profile = {
-    displayName: user.displayName || '',
-    email: user.email || '',
-    photoURL: user.photoURL || '',
-    role: targetRole,
-    department: teacherData?.department || 'Computer Science & Engineering',
-    verifiedTeacher: targetRole === 'teacher',
-    isBlocked: false,
-    streakData: { currentStreak: 0, longestStreak: 0, lastActiveDate: null, activityLog: [] },
-    onboardingComplete: true,
-    createdAt: serverTimestamp(),
-  }
-  await setDoc(ref, profile)
-
-  // Mirror to publicUsers collection for instant, zero-index email lookups across accounts
+  inFlightProfilePromises.set(user.uid, task)
   try {
-    if (cleanEmail) {
-      await setDoc(doc(db, 'publicUsers', cleanEmail), {
-        uid: user.uid,
-        email: cleanEmail,
-        displayName: user.displayName || cleanEmail.split('@')[0],
-        photoURL: user.photoURL || null,
-        updatedAt: serverTimestamp(),
-      }, { merge: true })
-    }
-  } catch (err) {
-    console.warn('Failed to mirror to publicUsers:', err)
+    return await task
+  } finally {
+    inFlightProfilePromises.delete(user.uid)
   }
-
-  return profile
 }
 
 export async function updateProfile(uid, data) {
@@ -119,7 +181,7 @@ export async function recordActivity(uid) {
   const snap = await getDoc(ref)
   if (!snap.exists()) return
 
-  const { streakData } = snap.data()
+  const streakData = snap.data()?.streakData || {}
   const today = getTodayString()
 
   if (streakData.lastActiveDate === today) return

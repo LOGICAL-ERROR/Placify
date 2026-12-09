@@ -1,12 +1,47 @@
-import { useState, useEffect, createContext, useContext } from 'react'
+import { useState, useEffect, useCallback, createContext, useContext } from 'react'
 import { onAuthStateChanged, signInWithPopup, signOut as firebaseSignOut } from 'firebase/auth'
 import { auth, googleProvider } from '@/config/firebase'
-import { getOrCreateProfile, seedTopics } from '@/services/firestoreService'
+import { getOrCreateProfile, seedTopics, subscribeProfile } from '@/services/firestoreService'
+
+const SESSION_KEY = 'placement_tracker_session'
+const PROFILE_KEY = 'placement_tracker_profile'
+const ROLE_KEY = 'placify_active_role'
+
+export function mapAuthError(err) {
+  const code = err?.code || ''
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+      return 'Sign-in was cancelled before completion. Click Sign In to try again.'
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in request was cancelled. Please try again.'
+    case 'auth/popup-blocked':
+      return 'Sign-in popup was blocked by your browser. Please allow popups and try again.'
+    case 'auth/network-request-failed':
+      return 'Network error during sign-in. Check your connection and try again.'
+    case 'auth/user-disabled':
+      return 'This account has been disabled. Contact an administrator for assistance.'
+    case 'auth/user-token-expired':
+    case 'auth/id-token-revoked':
+      return 'Your session expired or was revoked. Please sign in again.'
+    default:
+      return err?.message || 'Authentication failed. Please try again.'
+  }
+}
+
+function clearAuthStorage() {
+  try {
+    localStorage.removeItem(SESSION_KEY)
+    localStorage.removeItem(PROFILE_KEY)
+    localStorage.removeItem(ROLE_KEY)
+  } catch {}
+}
 
 const AuthContext = createContext({
   user: null,
   profile: null,
   loading: true,
+  authError: null,
+  clearAuthError: () => {},
   signInWithGoogle: async () => {},
   signOut: async () => {},
 })
@@ -30,16 +65,35 @@ export function AuthProvider({ children }) {
     }
   })
   const [loading, setLoading] = useState(true)
+  const [authError, setAuthError] = useState(null)
+
+  const clearAuthError = useCallback(() => setAuthError(null), [])
+
+  const signOut = useCallback(async (reason = null) => {
+    try {
+      await firebaseSignOut(auth)
+    } catch {}
+    setUser(null)
+    setProfile(null)
+    setAuthError(typeof reason === 'string' ? reason : null)
+    clearAuthStorage()
+  }, [])
 
   useEffect(() => {
     let isMounted = true
+    let profileUnsub = null
 
     // Failsafe timer to never leave user stuck on loading screen
     const safetyTimer = setTimeout(() => {
       if (isMounted) setLoading(false)
-    }, 1500)
+    }, 4000)
 
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (profileUnsub) {
+        profileUnsub()
+        profileUnsub = null
+      }
+
       try {
         if (firebaseUser) {
           const sessionObj = {
@@ -48,36 +102,57 @@ export function AuthProvider({ children }) {
             displayName: firebaseUser.displayName || 'User',
             photoURL: firebaseUser.photoURL || '',
           }
-          if (isMounted) setUser(sessionObj)
+          if (isMounted) {
+            setUser(sessionObj)
+            setAuthError(null)
+          }
           try {
-            localStorage.setItem('placement_tracker_session', JSON.stringify(sessionObj))
+            localStorage.setItem(SESSION_KEY, JSON.stringify(sessionObj))
           } catch {}
 
-          // Fetch profile with a 1.5-second timeout race so it never hangs
           try {
             const profilePromise = getOrCreateProfile(firebaseUser)
             const timeoutPromise = new Promise((_, reject) =>
-              setTimeout(() => reject(new Error('Profile timeout')), 1500)
+              setTimeout(() => reject(new Error('Profile timeout')), 4000)
             )
             const p = await Promise.race([profilePromise, timeoutPromise])
             if (isMounted) setProfile(p)
             try {
-              localStorage.setItem('placement_tracker_profile', JSON.stringify(p))
+              localStorage.setItem(PROFILE_KEY, JSON.stringify(p))
             } catch {}
 
             if (!p?.onboardingComplete) {
               seedTopics(firebaseUser.uid).catch(console.warn)
             }
+
+            // Keep profile (including isBlocked & role) synced in real time
+            profileUnsub = subscribeProfile(firebaseUser.uid, (liveProfile) => {
+              if (!isMounted || !liveProfile || Object.keys(liveProfile).length === 0) return
+              setProfile(liveProfile)
+              try {
+                localStorage.setItem(PROFILE_KEY, JSON.stringify(liveProfile))
+              } catch {}
+            })
           } catch (profileErr) {
-            console.warn('Profile fetch timed out or failed, using fallback:', profileErr)
+            console.warn('Profile fetch timed out or failed:', profileErr)
             if (isMounted) {
-              const fallbackProfile = {
-                displayName: firebaseUser.displayName || 'User',
-                email: firebaseUser.email || '',
-                role: localStorage.getItem('placify_active_role') || 'student',
-                onboardingComplete: true,
+              let cachedForSameUser = null
+              try {
+                const cachedSession = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null')
+                const cachedProfile = JSON.parse(localStorage.getItem(PROFILE_KEY) || 'null')
+                if (cachedSession?.uid === firebaseUser.uid && cachedProfile) {
+                  cachedForSameUser = cachedProfile
+                }
+              } catch {}
+
+              if (profileErr?.message === 'Profile timeout' && cachedForSameUser) {
+                setProfile(cachedForSameUser)
+              } else {
+                setProfile(null)
+                setAuthError(
+                  profileErr?.message || 'Failed to load your profile. Please try signing out and back in.'
+                )
               }
-              setProfile(fallbackProfile)
             }
           }
         } else {
@@ -85,10 +160,7 @@ export function AuthProvider({ children }) {
             setUser(null)
             setProfile(null)
           }
-          try {
-            localStorage.removeItem('placement_tracker_session')
-            localStorage.removeItem('placement_tracker_profile')
-          } catch {}
+          clearAuthStorage()
         }
       } finally {
         clearTimeout(safetyTimer)
@@ -96,29 +168,48 @@ export function AuthProvider({ children }) {
       }
     })
 
+    const handleSessionExpired = (event) => {
+      const message = event?.detail?.message || 'Your session expired or was revoked. Please sign in again.'
+      signOut(message)
+    }
+    window.addEventListener('placify-auth-expired', handleSessionExpired)
+
     return () => {
       isMounted = false
       clearTimeout(safetyTimer)
+      if (profileUnsub) profileUnsub()
       unsub()
+      window.removeEventListener('placify-auth-expired', handleSessionExpired)
     }
-  }, [])
+  }, [signOut])
 
   const signInWithGoogle = async () => {
+    setAuthError(null)
     try {
       const result = await signInWithPopup(auth, googleProvider)
       if (result?.user) {
         const sessionObj = {
           uid: result.user.uid,
           email: result.user.email,
-          displayName: result.user.displayName,
-          photoURL: result.user.photoURL,
+          displayName: result.user.displayName || 'User',
+          photoURL: result.user.photoURL || '',
         }
         setUser(sessionObj)
-        localStorage.setItem('placement_tracker_session', JSON.stringify(sessionObj))
+        try {
+          localStorage.setItem(SESSION_KEY, JSON.stringify(sessionObj))
+        } catch {}
+        return sessionObj
       }
+      return null
     } catch (err) {
       console.error('Google Sign-In Error:', err)
-      throw err
+      if (!auth.currentUser) {
+        setUser(null)
+        setProfile(null)
+        clearAuthStorage()
+      }
+      setAuthError(mapAuthError(err))
+      return null
     }
   }
 
@@ -194,19 +285,8 @@ export function AuthProvider({ children }) {
     window.dispatchEvent(new Event('placify-role-change'))
   }
 
-  const signOut = async () => {
-    try {
-      await firebaseSignOut(auth)
-    } catch {}
-    setUser(null)
-    setProfile(null)
-    localStorage.removeItem('placement_tracker_session')
-    localStorage.removeItem('placement_tracker_profile')
-    localStorage.removeItem('placify_active_role')
-  }
-
   return (
-    <AuthContext.Provider value={{ user, profile, loading, signInWithGoogle, loginAsDemo, signOut }}>
+    <AuthContext.Provider value={{ user, profile, loading, authError, clearAuthError, signInWithGoogle, loginAsDemo, signOut }}>
       {children}
     </AuthContext.Provider>
   )

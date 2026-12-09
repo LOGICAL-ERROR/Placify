@@ -7,7 +7,10 @@ export function useStreak(uid) {
   })
 
   useEffect(() => {
-    if (!uid) return
+    if (!uid) {
+      setStreakData({ currentStreak: 0, longestStreak: 0, lastActiveDate: null, activityLog: [] })
+      return
+    }
     return subscribeProfile(uid, (profile) => {
       if (profile?.streakData) setStreakData(profile.streakData)
     })

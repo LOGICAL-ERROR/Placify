@@ -21,7 +21,7 @@ service cloud.firestore {
     // 1. Profile collection group lookups & admin management
     match /{path=**}/profile/{profileId} {
       allow read: if isAuth();
-      allow write: if isAuth() && (isAdmin() || isOwner(request.auth.uid));
+      allow write: if isAdmin();
     }
 
     // 2. Users' private data tree (root document and all subcollections)
@@ -62,7 +62,8 @@ service cloud.firestore {
 
     // Public directory for invite lookup without collection group index requirements
     match /publicUsers/{email} {
-      allow read, write: if isAuth();
+      allow read: if isAuth();
+      allow write: if isAuth() && request.resource.data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'updatedAt']);
     }
 
     // ── ADMIN & WHITELIST COLLECTIONS ───────────────────────────

@@ -4,7 +4,7 @@ import LoginPage from './LoginPage'
 import { Skeleton } from '@/components/ui/skeleton'
 
 export default function AuthGuard({ children }) {
-  const { user, loading, signInWithGoogle } = useAuth()
+  const { user, loading, signInWithGoogle, authError, clearAuthError } = useAuth()
 
   if (loading) {
     return (
@@ -19,7 +19,14 @@ export default function AuthGuard({ children }) {
   }
 
   if (!user) {
-    return <LoginPage onSignIn={signInWithGoogle} loading={loading} />
+    return (
+      <LoginPage
+        onSignIn={signInWithGoogle}
+        loading={loading}
+        error={authError}
+        onDismissError={clearAuthError}
+      />
+    )
   }
 
   return children

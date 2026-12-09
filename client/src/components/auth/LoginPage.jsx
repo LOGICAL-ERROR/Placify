@@ -1,8 +1,8 @@
 import { motion } from 'framer-motion'
-import { Sparkles } from 'lucide-react'
+import { Sparkles, AlertCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 
-export default function LoginPage({ onSignIn, loading }) {
+export default function LoginPage({ onSignIn, loading, error, onDismissError }) {
   return (
     <div className="min-h-screen bg-base flex items-center justify-center p-4">
       <motion.div
@@ -27,6 +27,27 @@ export default function LoginPage({ onSignIn, loading }) {
               Track problems, topics, applications, and get AI-powered coaching — all in one place.
             </p>
           </div>
+
+          {error && (
+            <div
+              role="alert"
+              className="rounded-xl border border-semantic-red/30 bg-semantic-red/10 px-3.5 py-2.5 text-xs text-semantic-red flex items-start justify-between gap-2"
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+              {onDismissError && (
+                <button
+                  type="button"
+                  onClick={onDismissError}
+                  className="shrink-0 font-bold underline hover:opacity-80"
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
+          )}
 
           <Button
             size="lg"
